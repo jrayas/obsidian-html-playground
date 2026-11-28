@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MarkdownView, Notice, type TFile, type ViewStateResult, type WorkspaceLeaf } from "obsidian";
+import { MarkdownView, Notice, type Command, type TFile, type ViewState, type ViewStateResult, type WorkspaceLeaf } from "obsidian";
 import { NoteApps } from "../src/apps/noteApps";
 import { NoteAppView, VIEW_TYPE_NOTE_APP } from "../src/apps/noteView";
 import type HtmlPlaygroundPlugin from "../src/main";
@@ -8,7 +8,7 @@ vi.mock("obsidian", () => {
   class FileView {
     file: TFile | null = null;
     constructor(public leaf: WorkspaceLeaf) {}
-    addAction() {}
+    addAction() { return { remove: vi.fn() }; }
     async setState(_state: unknown, result: ViewStateResult) { result.history = true; }
   }
   return { FileView, MarkdownView: class extends FileView {}, Notice: vi.fn(), getFrontMatterInfo: vi.fn(), parseYaml: vi.fn() };
@@ -25,11 +25,18 @@ function setup() {
   const cleanup: Array<() => void> = [];
   const properties = new Map<TFile, unknown>([[note, "Apps/Tracker"]]);
   const read = vi.fn(async () => '{"name":"Tracker"}');
-  const setViewState = vi.fn(async () => {});
+  const setViewState = vi.fn(async (state: ViewState) => {
+    if (state.type === "markdown") {
+      leaf.view = view;
+      view.file = state.state?.file === note.path ? note : plain;
+    }
+  });
   const leaf = { setViewState } as unknown as WorkspaceLeaf;
   const view = new MarkdownView(leaf);
   view.file = note;
   leaf.view = view;
+  const addAction = vi.spyOn(view, "addAction");
+  const addCommand = vi.fn<(command: Command) => void>();
   const plugin = {
     settings: { openNotesAsApps: true, appsFolder: "Apps" },
     app: {
@@ -38,16 +45,19 @@ function setup() {
         onLayoutReady: (callback: () => void) => { callbacks.set("ready", callback); },
         getMostRecentLeaf: () => leaf,
         getLeavesOfType: () => [leaf],
-        getActiveViewOfType: () => null,
+        getActiveViewOfType: (type: typeof MarkdownView | typeof NoteAppView) => leaf.view instanceof type ? leaf.view : null,
       },
       metadataCache: {
         on: (event: string, callback: (...args: unknown[]) => void) => { callbacks.set(event, callback); },
         getFileCache: (file: TFile) => ({ frontmatter: { "html-playground-app": properties.get(file) } }),
       },
-      vault: { getFileByPath: () => ({}), cachedRead: read },
+      vault: {
+        getFileByPath: () => ({}), cachedRead: read,
+        on: (event: string, callback: (...args: unknown[]) => void) => { callbacks.set(`vault:${event}`, callback); },
+      },
     },
     exclusionList: () => [],
-    registerView: vi.fn(), registerEvent: vi.fn(), addCommand: vi.fn(),
+    registerView: vi.fn(), registerEvent: vi.fn(), addCommand,
     register: (callback: () => void) => cleanup.push(callback),
   } as unknown as HtmlPlaygroundPlugin;
   const controller = plugin.noteApps = new NoteApps(plugin);
@@ -57,7 +67,7 @@ function setup() {
     callbacks.get("file-open")?.(file);
     await settle();
   };
-  return { controller, plugin, leaf, view, open, read, callbacks, cleanup, properties, setViewState };
+  return { controller, plugin, leaf, view, open, read, callbacks, cleanup, properties, setViewState, addAction, addCommand };
 }
 
 beforeEach(() => vi.clearAllMocks());
@@ -130,6 +140,96 @@ describe("note app navigation", () => {
     s.plugin.settings.openNotesAsApps = true;
     await s.open(note);
     expect(s.setViewState).toHaveBeenCalledOnce();
+  });
+  it("returns from source through the header action in the same leaf and clears the override", async () => {
+    const s = setup();
+    await s.controller.openMarkdown(s.leaf, note);
+    expect(s.addAction).toHaveBeenLastCalledWith("layout-dashboard", "Open as app", expect.any(Function));
+    const callback = s.addAction.mock.lastCall?.[2];
+    const el = s.addAction.mock.results.at(-1)?.value as { remove: ReturnType<typeof vi.fn> };
+    s.setViewState.mockClear();
+    callback?.(new Event("click") as MouseEvent);
+    await settle();
+    expect(s.setViewState).toHaveBeenCalledWith({ type: VIEW_TYPE_NOTE_APP, state: { file: note.path, fromMarkdown: true } });
+    expect(el.remove).toHaveBeenCalled();
+    s.setViewState.mockClear();
+    await s.open(note);
+    expect(s.setViewState).toHaveBeenCalledOnce();
+  });
+  it("offers the reverse command only for a validated markdown app note", async () => {
+    const s = setup();
+    const command = s.addCommand.mock.calls.find(([command]) => command.id === "open-as-app")?.[0];
+    expect(command?.checkCallback?.(true)).toBe(false);
+    await s.controller.openMarkdown(s.leaf, note);
+    expect(command?.checkCallback?.(true)).toBe(true);
+    s.setViewState.mockClear();
+    expect(command?.checkCallback?.(false)).toBe(true);
+    await settle();
+    expect(s.setViewState).toHaveBeenCalledWith({ type: VIEW_TYPE_NOTE_APP, state: { file: note.path, fromMarkdown: true } });
+    await s.open(plain);
+    expect(command?.checkCallback?.(true)).toBe(false);
+  });
+  it("removes the source action when the property or manifest becomes invalid", async () => {
+    for (const invalidation of ["property", "manifest"]) {
+      const s = setup();
+      await s.controller.openMarkdown(s.leaf, note);
+      const el = s.addAction.mock.results.at(-1)?.value as { remove: ReturnType<typeof vi.fn> };
+      s.addAction.mockClear();
+      if (invalidation === "property") {
+        s.properties.set(note, undefined);
+        s.callbacks.get("changed")?.(note);
+      } else {
+        s.read.mockResolvedValue("{}");
+        s.callbacks.get("vault:modify")?.({ name: "manifest.json" });
+      }
+      await settle();
+      expect(el.remove).toHaveBeenCalled();
+      expect(s.addAction).not.toHaveBeenCalled();
+    }
+  });
+  it("revalidates an explicit open and keeps source mode when validation fails", async () => {
+    const s = setup();
+    await s.controller.openMarkdown(s.leaf, note);
+    s.setViewState.mockClear();
+    s.read.mockResolvedValue("{}");
+    await s.controller.openAsApp(s.leaf);
+    expect(s.setViewState).not.toHaveBeenCalled();
+    s.read.mockResolvedValue('{"name":"Tracker"}');
+    await s.open(note);
+    expect(s.setViewState).not.toHaveBeenCalled();
+    expect(s.addAction).toHaveBeenCalledTimes(2);
+  });
+  it("ignores a late explicit open after the leaf navigates elsewhere", async () => {
+    const s = setup();
+    await s.controller.openMarkdown(s.leaf, note);
+    s.setViewState.mockClear();
+    let finish!: (value: string) => void;
+    s.read.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const opening = s.controller.openAsApp(s.leaf);
+    await settle();
+    await s.open(plain);
+    finish('{"name":"Tracker"}');
+    await opening;
+    expect(s.setViewState).not.toHaveBeenCalled();
+  });
+  it("cleans up header actions on plugin unload and respects the off setting", async () => {
+    const s = setup();
+    await s.controller.openMarkdown(s.leaf, note);
+    const el = s.addAction.mock.results.at(-1)?.value as { remove: ReturnType<typeof vi.fn> };
+    s.plugin.settings.openNotesAsApps = false;
+    s.controller.refresh();
+    await settle();
+    expect(el.remove).toHaveBeenCalled();
+    s.addAction.mockClear();
+    s.setViewState.mockClear();
+    await s.controller.openAsApp(s.leaf);
+    expect(s.addAction).not.toHaveBeenCalled();
+    expect(s.setViewState).not.toHaveBeenCalled();
+    s.plugin.settings.openNotesAsApps = true;
+    await s.open(note);
+    const latest = s.addAction.mock.results.at(-1)?.value as { remove: ReturnType<typeof vi.fn> };
+    s.cleanup.forEach((f) => f());
+    expect(latest.remove).toHaveBeenCalled();
   });
   it("does not add a second history entry when replacing markdown", async () => {
     const s = setup();

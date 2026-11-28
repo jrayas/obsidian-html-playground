@@ -1,4 +1,4 @@
-import { getFrontMatterInfo, MarkdownView, Notice, parseYaml, type TFile, type WorkspaceLeaf } from "obsidian";
+import { getFrontMatterInfo, MarkdownView, Notice, parseYaml, type TAbstractFile, type TFile, type WorkspaceLeaf } from "obsidian";
 import { findManifests } from "./picker";
 import { APP_PROPERTY, resolveNoteTarget, type NoteTarget } from "./noteTarget";
 import { NoteAppView, VIEW_TYPE_NOTE_APP } from "./noteView";
@@ -9,11 +9,12 @@ export class NoteApps {
   private markdown = new WeakMap<WorkspaceLeaf, TFile>();
   private pending = new WeakMap<WorkspaceLeaf, object>();
   private stopped = false;
+  private actions = new Map<WorkspaceLeaf, { view: MarkdownView; file: TFile; el: HTMLElement }>();
 
   constructor(private plugin: HtmlPlaygroundPlugin) {}
 
   register(): void {
-    const { workspace, metadataCache } = this.plugin.app;
+    const { workspace, metadataCache, vault } = this.plugin.app;
     this.plugin.registerView(VIEW_TYPE_NOTE_APP, (leaf) => new NoteAppView(leaf, this.plugin));
     this.plugin.registerEvent(workspace.on("file-open", () => this.checkActive()));
     this.plugin.registerEvent(workspace.on("active-leaf-change", () => this.checkActive()));
@@ -22,10 +23,32 @@ export class NoteApps {
         if (leaf.view instanceof MarkdownView && leaf.view.file === file) void this.check(leaf);
       }
     }));
+    this.plugin.registerEvent(workspace.on("layout-change", () => this.pruneActions()));
+    const manifestChanged = (file: TAbstractFile) => {
+      if (file.name === "manifest.json") this.refresh();
+    };
+    this.plugin.registerEvent(vault.on("create", manifestChanged));
+    this.plugin.registerEvent(vault.on("modify", manifestChanged));
+    this.plugin.registerEvent(vault.on("delete", manifestChanged));
+    this.plugin.registerEvent(vault.on("rename", () => this.refresh()));
     workspace.onLayoutReady(() => {
       if (!this.stopped) this.refresh();
     });
-    this.plugin.register(() => { this.stopped = true; });
+    this.plugin.register(() => {
+      this.stopped = true;
+      for (const leaf of this.actions.keys()) this.removeAction(leaf);
+    });
+    this.plugin.addCommand({
+      id: "open-as-app",
+      name: "Open as app",
+      checkCallback: (checking) => {
+        const view = workspace.getActiveViewOfType(MarkdownView);
+        const action = view && this.actions.get(view.leaf);
+        if (!this.plugin.settings.openNotesAsApps || !action || action.view !== view || action.file !== view?.file) return false;
+        if (!checking) void this.openAsApp(view.leaf);
+        return true;
+      },
+    });
     this.plugin.addCommand({
       id: "open-as-markdown",
       name: "Open as markdown",
@@ -39,6 +62,7 @@ export class NoteApps {
   }
 
   refresh(): void {
+    this.pruneActions();
     const { workspace } = this.plugin.app;
     for (const leaf of [...workspace.getLeavesOfType("markdown"), ...workspace.getLeavesOfType(VIEW_TYPE_NOTE_APP)]) {
       void this.check(leaf);
@@ -51,6 +75,28 @@ export class NoteApps {
     else this.markdown.delete(leaf);
     this.pending.delete(leaf);
     await leaf.setViewState({ type: "markdown", state: { file: file.path, mode: "source" } });
+    await this.check(leaf);
+  }
+
+  async openAsApp(leaf: WorkspaceLeaf): Promise<void> {
+    await this.check(leaf, true);
+  }
+
+  private removeAction(leaf: WorkspaceLeaf): void {
+    this.actions.get(leaf)?.el.remove();
+    this.actions.delete(leaf);
+  }
+
+  private pruneActions(): void {
+    const leaves = this.plugin.app.workspace.getLeavesOfType("markdown");
+    for (const [leaf, action] of this.actions) {
+      if (!leaves.includes(leaf) || leaf.view !== action.view || action.view.file !== action.file) this.removeAction(leaf);
+    }
+  }
+
+  private showAction(view: MarkdownView, file: TFile): void {
+    const el = view.addAction("layout-dashboard", "Open as app", () => { void this.openAsApp(view.leaf); });
+    this.actions.set(view.leaf, { view, file, el });
   }
 
   async resolve(file: TFile): Promise<NoteTarget> {
@@ -81,8 +127,9 @@ export class NoteApps {
     if (leaf) void this.check(leaf);
   }
 
-  private async check(leaf: WorkspaceLeaf): Promise<void> {
+  private async check(leaf: WorkspaceLeaf, explicit = false): Promise<void> {
     if (this.stopped) return;
+    this.removeAction(leaf);
     const view = leaf.view;
     if (!(view instanceof MarkdownView) && !(view instanceof NoteAppView)) return;
     const file = view.file;
@@ -92,7 +139,7 @@ export class NoteApps {
       if (!this.plugin.settings.openNotesAsApps) await this.openMarkdown(leaf, file, false);
       return;
     }
-    if (!this.plugin.settings.openNotesAsApps || this.markdown.get(leaf) === file) return;
+    if (!this.plugin.settings.openNotesAsApps) return;
     const token = {};
     this.pending.set(leaf, token);
     const current = () => !this.stopped && this.pending.get(leaf) === token && leaf.view === view && view.file === file && this.plugin.settings.openNotesAsApps;
@@ -101,7 +148,12 @@ export class NoteApps {
       if (value === undefined || !current()) return;
       const target = await this.resolveValue(value);
       if (!current()) return; // Never replace a newer navigation with a slow manifest read.
-      if (!target.ok) { new Notice(`HTML Playground: ${target.error}`); return; }
+      if (!target.ok) {
+        if (explicit || this.markdown.get(leaf) !== file) new Notice(`HTML Playground: ${target.error}`);
+        return;
+      }
+      if (!explicit && this.markdown.get(leaf) === file) { this.showAction(view, file); return; }
+      this.markdown.delete(leaf);
       await leaf.setViewState({ type: VIEW_TYPE_NOTE_APP, state: { file: file.path, fromMarkdown: true } });
     } catch (error) {
       if (current()) new Notice(`HTML Playground: ${error instanceof Error ? error.message : "Could not open app."}`);
