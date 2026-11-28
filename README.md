@@ -36,11 +36,30 @@ greeting: Hello from my note
 
 The first line is the app folder. Extra `name: value` lines are **parameters** the app can read. A line above the block such as `App: Hello` is a plain-text fallback for when the plugin is off.
 
+## Link to a full-page app
+
+With an app open, run **HTML Playground: Make this app linkable** from the command palette. It opens an existing note pointing at that app, wherever the note is in the vault, or creates one next to the app folder (in its parent folder) and opens it in a new tab. The new note contains only the app property and uses the manifest's name, with filename-unsafe characters removed and ` 1`, ` 2`, etc. added if needed. A notice gives you the `[[wikilink]]` to use. Running it from a note-backed app reopens that note without creating another. The command validates the app with the same discovery, exclusion and manifest checks before creating a note.
+
+Create a normal note, for example `Launch Tracker.md`, with this property:
+
+```yaml
+---
+html-playground-app: Apps/defiant-jazz-launch-tracker
+---
+```
+
+A normal `[[Launch Tracker]]` link now opens the app in the same tab. The note remains a markdown file, so search, backlinks and note renaming still work. The property accepts an app folder or its `manifest.json` path, relative to the vault root; the app must be inside the configured **Apps folder** and not excluded. Invalid properties or manifests leave the note open with a notice. The existing sandbox, permissions and trust prompts still apply.
+
+Use the **Open as markdown** view action or command to edit the source. Use the **Open as app** header action or command to return to the app in the same tab. It is available for a valid app property while **Open notes as apps** is enabled. The tab otherwise stays in markdown until you open another note in it; opening the app note again then shows the app. Turn off **Settings → HTML Playground → Open notes as apps** to use normal markdown views everywhere (including currently open app notes). Notes without the property and apps opened with **Open app** are unchanged. App folder paths in the property are plain text: update them if you move the app folder.
+
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | Open app | Choose an app (any folder under your apps folder with a `manifest.json`) and open it in a tab |
+| Make this app linkable | Create or reuse a note for the active app and open it in a new tab |
+| Open as app | Return from a valid app note's markdown source to its full-page app in the same tab |
+| Open as markdown | Edit the source note of the active note-backed app |
 | Reload current app | Reload the active app |
 | Open app in the active note's folder | Open the app next to the current note |
 | Show snapshots | Browse and restore the copies kept before apps changed notes |
@@ -83,6 +102,7 @@ Reference: [bridge API](docs/bridge-api.md), [path rule](docs/path-rule.md), [sa
 | Setting | Meaning |
 | --- | --- |
 | Apps folder | Where **Open app** looks for `manifest.json` files |
+| Open notes as apps | Open notes with `html-playground-app` as full-page apps (on by default) |
 | Strict paths | Turns off the `./` shortcut for an app's own files |
 | Excluded paths | What apps can never see. Built-in defaults (`.obsidian`, `.git`, `.trash`, any hidden folder or file, and your vault's configuration folder even if you renamed it) cannot be removed. Add your own folders, files or patterns |
 | Allowed network domains | Global allow-list. A domain must also be in the app's manifest. **Empty by default** |

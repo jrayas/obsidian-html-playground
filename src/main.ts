@@ -20,6 +20,8 @@ import { registerEmbed } from "./apps/embed";
 import { withConfigDir } from "./paths/exclusions";
 import { AppPickerModal, findManifests, openApp } from "./apps/picker";
 import type { AppRunner } from "./apps/runner";
+import { NoteApps } from "./apps/noteApps";
+import { NoteAppView } from "./apps/noteView";
 import { AppView, VIEW_TYPE_APP } from "./apps/view";
 import { DEFAULT_SETTINGS, PlaygroundSettingTab, type PlaygroundSettings } from "./settings";
 
@@ -39,6 +41,7 @@ export default class HtmlPlaygroundPlugin extends Plugin {
   trust!: TrustManager;
   /** The settings screen, so changes made elsewhere (an approval) can refresh it. */
   settingTab: PlaygroundSettingTab | undefined;
+  noteApps = new NoteApps(this);
   private db: IDBDatabase | null = null;
 
   async onload(): Promise<void> {
@@ -79,6 +82,7 @@ export default class HtmlPlaygroundPlugin extends Plugin {
     this.registerView(VIEW_TYPE_APP, (leaf) => new AppView(leaf, this));
     this.registerView(VIEW_TYPE_LOG, (leaf) => new LogView(leaf, this));
     registerEmbed(this);
+    this.noteApps.register();
     this.settingTab = new PlaygroundSettingTab(this.app, this);
     this.addSettingTab(this.settingTab);
 
@@ -99,7 +103,7 @@ export default class HtmlPlaygroundPlugin extends Plugin {
       id: "reload-app",
       name: "Reload current app",
       checkCallback: (checking) => {
-        const view = this.app.workspace.getActiveViewOfType(AppView);
+        const view = this.app.workspace.getActiveViewOfType(AppView) ?? this.app.workspace.getActiveViewOfType(NoteAppView);
         if (!view) return false;
         if (!checking) void view.reload();
         return true;
