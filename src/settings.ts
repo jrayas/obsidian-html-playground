@@ -11,6 +11,8 @@ export type AssetModeSetting = "auto" | "blob" | "inline";
 export interface PlaygroundSettings {
   /** Where "Open app" looks for manifest.json files. */
   appsFolder: string;
+  /** Open notes with html-playground-app as full-page apps. */
+  openNotesAsApps: boolean;
   /** Extra exclusion patterns. The hidden-folder floor is always applied on top. */
   exclusions: string[];
   /** Disables the "./" fallback for an app's own files. */
@@ -30,6 +32,7 @@ export interface PlaygroundSettings {
 
 export const DEFAULT_SETTINGS: PlaygroundSettings = {
   appsFolder: "Apps",
+  openNotesAsApps: true,
   exclusions: [],
   strictPaths: false,
   allowedDomains: [],
@@ -84,6 +87,7 @@ export class PlaygroundSettingTab extends PluginSettingTab {
   async setControlValue(key: string, value: unknown): Promise<void> {
     const s = this.plugin.settings;
     if (key === "appsFolder") s.appsFolder = String(value).trim().replace(/^\/+|\/+$/g, "") || "Apps";
+    else if (key === "openNotesAsApps") s.openNotesAsApps = value === true;
     else if (key === "strictPaths") s.strictPaths = value === true;
     else if (key === "allowedDomains") s.allowedDomains = lines(String(value).toLowerCase()).filter((d) => HOSTNAME.test(d));
     else if (key === "assetMode" && (value === "auto" || value === "blob" || value === "inline")) s.assetMode = value;
@@ -94,6 +98,7 @@ export class PlaygroundSettingTab extends PluginSettingTab {
       s[key] = n;
     } else return; // an unknown key is never stored
     await this.plugin.saveSettings();
+    if (key === "openNotesAsApps") this.plugin.noteApps.refresh();
   }
 
   getSettingDefinitions(): SettingDefinitionItem[] {
@@ -106,6 +111,11 @@ export class PlaygroundSettingTab extends PluginSettingTab {
         name: "Apps folder",
         desc: "Folder searched for apps (each app has a manifest.json). Vault-root-relative, e.g. Apps.",
         control: { type: "text", key: "appsFolder", placeholder: "Apps" },
+      },
+      {
+        name: "Open notes as apps",
+        desc: "Open notes with an html-playground-app property as full-page apps. Turn off to view them as markdown.",
+        control: { type: "toggle", key: "openNotesAsApps" },
       },
       {
         name: "Strict paths",
