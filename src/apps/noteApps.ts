@@ -1,5 +1,8 @@
-import { getFrontMatterInfo, MarkdownView, Notice, parseYaml, type TAbstractFile, type TFile, type WorkspaceLeaf } from "obsidian";
+import { getFrontMatterInfo, MarkdownView, Notice, parseYaml, stringifyYaml, type TAbstractFile, type TFile, type WorkspaceLeaf } from "obsidian";
 import { findManifests } from "./picker";
+import { dirname, parseManifest } from "./manifest";
+import { AppView } from "./view";
+import { resolvePath } from "../paths/resolver";
 import { APP_PROPERTY, resolveNoteTarget, type NoteTarget } from "./noteTarget";
 import { NoteAppView, VIEW_TYPE_NOTE_APP } from "./noteView";
 import type HtmlPlaygroundPlugin from "../main";
@@ -9,6 +12,7 @@ export class NoteApps {
   private markdown = new WeakMap<WorkspaceLeaf, TFile>();
   private pending = new WeakMap<WorkspaceLeaf, object>();
   private stopped = false;
+  private linking = false;
   private actions = new Map<WorkspaceLeaf, { view: MarkdownView; file: TFile; el: HTMLElement }>();
 
   constructor(private plugin: HtmlPlaygroundPlugin) {}
@@ -50,6 +54,16 @@ export class NoteApps {
       },
     });
     this.plugin.addCommand({
+      id: "make-app-linkable",
+      name: "Make this app linkable",
+      checkCallback: (checking) => {
+        const view = workspace.getActiveViewOfType(AppView) ?? workspace.getActiveViewOfType(NoteAppView);
+        if (!view || (view instanceof NoteAppView && !view.file) || this.linking) return false;
+        if (!checking) void this.makeLinkable(view);
+        return true;
+      },
+    });
+    this.plugin.addCommand({
       id: "open-as-markdown",
       name: "Open as markdown",
       checkCallback: (checking) => {
@@ -80,6 +94,54 @@ export class NoteApps {
 
   async openAsApp(leaf: WorkspaceLeaf): Promise<void> {
     await this.check(leaf, true);
+  }
+
+  async makeLinkable(view: AppView | NoteAppView): Promise<void> {
+    if (this.linking || this.stopped) return;
+    this.linking = true;
+    const { vault, workspace } = this.plugin.app;
+    try {
+      let file = view instanceof NoteAppView ? view.file : null;
+      if (view instanceof AppView) {
+        const target = await this.resolveValue(view.getState().manifestPath);
+        if (!target.ok) throw new Error(target.error);
+        for (const note of vault.getMarkdownFiles()) {
+          const value = await this.property(note);
+          if (typeof value !== "string") continue;
+          const existing = await this.resolveValue(value);
+          if (existing.ok && existing.manifestPath === target.manifestPath) { file = note; break; }
+        }
+        if (!file) {
+          const manifestFile = vault.getFileByPath(target.manifestPath);
+          if (!manifestFile) throw new Error("App not found.");
+          const parsed = parseManifest(await vault.cachedRead(manifestFile));
+          if (!parsed.ok) throw new Error(parsed.error);
+          const folder = dirname(target.manifestPath);
+          const parent = dirname(folder);
+          const name = appNoteName(parsed.manifest.name);
+          const prefix = parent ? `${parent}/` : "";
+          const notePath = (suffix: number) => {
+            const resolved = resolvePath(`${prefix}${name}${suffix ? ` ${suffix}` : ""}.md`, { allowRelativeFallback: false, exclusions: this.plugin.exclusionList() });
+            if (!resolved.ok) throw new Error("Could not create an app note at this path.");
+            return resolved.path;
+          };
+          let path = notePath(0);
+          for (let suffix = 1; vault.getAbstractFileByPath(path); suffix++) path = notePath(suffix);
+          if (this.stopped) return;
+          file = await vault.create(path, `---\n${stringifyYaml({ [APP_PROPERTY]: folder || target.manifestPath })}---\n`);
+        }
+      }
+      if (!file || this.stopped) return;
+      const leaf = workspace.getLeaf("tab");
+      await leaf.openFile(file);
+      workspace.setActiveLeaf(leaf, { focus: true });
+      const link = this.plugin.app.metadataCache.fileToLinktext(file, "", true);
+      new Notice(`HTML Playground: link to this app with [[${link}]].`);
+    } catch (error) {
+      new Notice(`HTML Playground: ${error instanceof Error ? error.message : "Could not make this app linkable."}`);
+    } finally {
+      this.linking = false;
+    }
   }
 
   private removeAction(leaf: WorkspaceLeaf): void {
@@ -161,4 +223,11 @@ export class NoteApps {
       if (this.pending.get(leaf) === token) this.pending.delete(leaf);
     }
   }
+}
+
+/** Keep generated notes portable and safe to use in a wikilink. */
+function appNoteName(name: string): string {
+  const clean = Array.from(name, (char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127 ? " " : char).join("")
+    .replace(/[\\/:*?"<>|#[\]^%]/g, " ").replace(/\s+/g, " ").replace(/^[. ]+|[. ]+$/g, "") || "HTML app";
+  return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(clean) ? `_${clean}` : clean;
 }

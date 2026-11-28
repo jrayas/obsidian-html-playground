@@ -38,6 +38,8 @@ The first line is the app folder. Extra `name: value` lines are **parameters** t
 
 ## Link to a full-page app
 
+With an app open, run **HTML Playground: Make this app linkable** from the command palette. It opens an existing note pointing at that app, wherever the note is in the vault, or creates one next to the app folder (in its parent folder) and opens it in a new tab. The new note contains only the app property and uses the manifest's name, with filename-unsafe characters removed and ` 1`, ` 2`, etc. added if needed. A notice gives you the `[[wikilink]]` to use. Running it from a note-backed app reopens that note without creating another. The command validates the app with the same discovery, exclusion and manifest checks before creating a note.
+
 Create a normal note, for example `Launch Tracker.md`, with this property:
 
 ```yaml
@@ -55,6 +57,7 @@ Use the **Open as markdown** view action or command to edit the source. Use the 
 | Command | What it does |
 | --- | --- |
 | Open app | Choose an app (any folder under your apps folder with a `manifest.json`) and open it in a tab |
+| Make this app linkable | Create or reuse a note for the active app and open it in a new tab |
 | Open as app | Return from a valid app note's markdown source to its full-page app in the same tab |
 | Open as markdown | Edit the source note of the active note-backed app |
 | Reload current app | Reload the active app |

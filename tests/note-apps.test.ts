@@ -11,7 +11,7 @@ vi.mock("obsidian", () => {
     addAction() { return { remove: vi.fn() }; }
     async setState(_state: unknown, result: ViewStateResult) { result.history = true; }
   }
-  return { FileView, MarkdownView: class extends FileView {}, Notice: vi.fn(), getFrontMatterInfo: vi.fn(), parseYaml: vi.fn() };
+  return { FileView, ItemView: class extends FileView {}, MarkdownView: class extends FileView {}, Notice: vi.fn(), getFrontMatterInfo: vi.fn(), parseYaml: vi.fn() };
 });
 vi.mock("../src/apps/picker", () => ({ findManifests: () => ["Apps/Tracker/manifest.json"] }));
 vi.mock("../src/apps/runner", () => ({ AppRunner: vi.fn() }));
